@@ -1,12 +1,11 @@
 """
 [standalone_profile_app.py]
-단일 파일 버전 (All-in-One) 사용자 프로필 및 시간표 시스템
+단일 파일 버전 (All-in-One) 사용자 프로필 및 요일별 시간표/취미 선호도 시스템
 
-팀원이 "일단 파일 하나로 합쳐서 줘봐!"라고 요청할 때 바로 전달할 수 있는 단일 파일 코드입니다.
-models, database, service, UI가 모두 이 파일 하나에 깔끔하게 구조화되어 들어가 있습니다.
-
-실행:
-    python standalone_profile_app.py
+업데이트 내용:
+1. 요일별(월~일) 독립적인 30분 단위 시간표 설정
+2. 취미 7대 카테고리(게임, 식사, 운동, 담화, 공부, 술, 문화) 1~5점 선호도 설정
+3. 인원 선호도 설정 및 종합 프로필 카드 UI 반환
 """
 
 from abc import ABC, abstractmethod
@@ -21,12 +20,24 @@ from tkinter import ttk, messagebox
 
 
 # ==============================================================================
-# 1. DATA MODELS (데이터 모델 정의)
+# 1. CONSTANTS & MODELS (상수 및 데이터 모델)
 # ==============================================================================
+
+DAYS_OF_WEEK = ["월", "화", "수", "목", "금", "토", "일"]
+HOBBY_CATEGORIES = ["게임", "식사", "운동", "담화", "공부", "술", "문화"]
+HOBBY_ICONS = {
+    "게임": "🎮",
+    "식사": "🍴",
+    "운동": "⚽",
+    "담화": "💬",
+    "공부": "📖",
+    "술": "🍻",
+    "문화": "🎬"
+}
+
 
 @dataclass
 class TimeSlot:
-    """30분 단위 시간 슬롯 (예: a1, 09:00 ~ 09:30)"""
     code: str
     start_time: str
     end_time: str
@@ -45,52 +56,55 @@ class TimeSlot:
 
 
 @dataclass
-class ScheduleData:
-    """시간표 데이터 모델"""
+class WeeklyScheduleData:
+    """요일별 시간표 모델"""
     all_slots: List[TimeSlot] = field(default_factory=list)
-    selected_slot_codes: List[str] = field(default_factory=list)
+    weekly_selected_slots: Dict[str, List[str]] = field(default_factory=lambda: {d: [] for d in DAYS_OF_WEEK})
 
     @property
-    def selected_slots(self) -> List[TimeSlot]:
-        selected_set = set(self.selected_slot_codes)
-        return [slot for slot in self.all_slots if slot.code in selected_set]
+    def total_selected_count(self) -> int:
+        return sum(len(codes) for codes in self.weekly_selected_slots.values())
 
-    @property
-    def selected_summary(self) -> str:
-        if not self.selected_slot_codes:
-            return "선택된 시간 없음"
-        return ", ".join(f"{s.code}({s.start_time}~{s.end_time})" for s in self.selected_slots)
+    def get_summary_by_day(self) -> Dict[str, str]:
+        slot_map = {s.code: s for s in self.all_slots}
+        summary = {}
+        for day, codes in self.weekly_selected_slots.items():
+            if not codes:
+                summary[day] = "선택 없음"
+            else:
+                summary[day] = ", ".join(f"{c}({slot_map[c].start_time}~{slot_map[c].end_time})" for c in codes if c in slot_map)
+        return summary
 
     def to_dict(self) -> Dict[str, Any]:
         return {
-            "selected_slot_codes": self.selected_slot_codes,
-            "selected_summary": self.selected_summary,
+            "weekly_selected_slots": self.weekly_selected_slots,
+            "total_selected_count": self.total_selected_count,
+            "day_summaries": self.get_summary_by_day(),
             "all_slots": [s.to_dict() for s in self.all_slots]
         }
 
 
 @dataclass
-class PreferenceData:
-    """인원 선호도 및 활동 선호도 모델 (1점 ~ 5점)"""
-    people_preference: int = 3
-    activity_preference: int = 3
+class HobbyPreferenceData:
+    """취미 7개 카테고리별 선호도 모델 (1~5점)"""
+    scores: Dict[str, int] = field(default_factory=lambda: {cat: 3 for cat in HOBBY_CATEGORIES})
+
+    def get_score(self, category: str) -> int:
+        return self.scores.get(category, 3)
 
     def to_dict(self) -> Dict[str, int]:
-        return {
-            "people_preference": self.people_preference,
-            "activity_preference": self.activity_preference
-        }
+        return dict(self.scores)
 
 
 @dataclass
 class UserProfile:
-    """사용자 전체 프로필 모델 (이름, 학과, 취미 + 시간표 + 선호도)"""
+    """사용자 전체 프로필 모델"""
     user_id: str
     name: str
     department: str
-    hobby: str
-    schedule: ScheduleData
-    preference: PreferenceData
+    weekly_schedule: WeeklyScheduleData
+    hobby_preference: HobbyPreferenceData
+    people_preference: int = 3
     created_at: str = field(default_factory=lambda: datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
 
     def to_dict(self) -> Dict[str, Any]:
@@ -98,20 +112,20 @@ class UserProfile:
             "user_id": self.user_id,
             "name": self.name,
             "department": self.department,
-            "hobby": self.hobby,
-            "schedule": self.schedule.to_dict(),
-            "preference": self.preference.to_dict(),
+            "weekly_schedule": self.weekly_schedule.to_dict(),
+            "hobby_preference": self.hobby_preference.to_dict(),
+            "people_preference": self.people_preference,
             "created_at": self.created_at
         }
 
 
 # ==============================================================================
-# 2. DATABASE LAYER (데이터베이스 인터페이스 및 JSON 구현체)
+# 2. DATABASE LAYER
 # ==============================================================================
 
 class BaseScheduleDatabase(ABC):
     @abstractmethod
-    def save_schedule(self, user_id: str, schedule_data: ScheduleData) -> bool:
+    def save_schedule(self, user_id: str, schedule_data: WeeklyScheduleData) -> bool:
         pass
 
 
@@ -122,7 +136,6 @@ class BaseUserDatabase(ABC):
 
 
 class JSONScheduleDatabase(BaseScheduleDatabase):
-    """시간표 데이터를 JSON 파일로 영구 저장하는 DB"""
     def __init__(self, filepath: str = "schedule_database.json"):
         self.filepath = filepath
         if not os.path.exists(self.filepath):
@@ -139,7 +152,7 @@ class JSONScheduleDatabase(BaseScheduleDatabase):
         with open(self.filepath, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
 
-    def save_schedule(self, user_id: str, schedule_data: ScheduleData) -> bool:
+    def save_schedule(self, user_id: str, schedule_data: WeeklyScheduleData) -> bool:
         data = self._load_file()
         data[user_id] = schedule_data.to_dict()
         self._save_file(data)
@@ -148,7 +161,6 @@ class JSONScheduleDatabase(BaseScheduleDatabase):
 
 
 class JSONUserDatabase(BaseUserDatabase):
-    """사용자 프로필을 JSON 파일로 영구 저장하는 DB"""
     def __init__(self, filepath: str = "user_database.json"):
         self.filepath = filepath
         if not os.path.exists(self.filepath):
@@ -174,30 +186,24 @@ class JSONUserDatabase(BaseUserDatabase):
 
 
 # ==============================================================================
-# 3. SERVICE LAYER (비즈니스 로직)
+# 3. SERVICE LAYER
 # ==============================================================================
 
 class ScheduleService:
     @staticmethod
     def generate_default_time_slots() -> List[TimeSlot]:
-        """
-        [요구사항 1] 9시부터 18시까지 30분 단위 시간표 생성 (a1, b1, a2, b2, ..., a9, b9)
-        """
         slots: List[TimeSlot] = []
         for hour in range(9, 18):
             n = hour - 9 + 1
-            # 30분 앞 (a)
             slots.append(TimeSlot(code=f"a{n}", start_time=f"{hour:02d}:00", end_time=f"{hour:02d}:30"))
-            # 30분 뒤 (b)
             slots.append(TimeSlot(code=f"b{n}", start_time=f"{hour:02d}:30", end_time=f"{hour+1:02d}:00"))
         return slots
 
     @classmethod
-    def create_schedule_data(cls, selected_slot_codes: List[str]) -> ScheduleData:
-        return ScheduleData(
-            all_slots=cls.generate_default_time_slots(),
-            selected_slot_codes=selected_slot_codes
-        )
+    def create_weekly_schedule_data(cls, weekly_selected_slots: Dict[str, List[str]]) -> WeeklyScheduleData:
+        all_slots = cls.generate_default_time_slots()
+        complete_weekly = {day: weekly_selected_slots.get(day, []) for day in DAYS_OF_WEEK}
+        return WeeklyScheduleData(all_slots=all_slots, weekly_selected_slots=complete_weekly)
 
 
 class ProfileService:
@@ -209,49 +215,49 @@ class ProfileService:
         self,
         name: str,
         department: str,
-        hobby: str,
-        selected_slot_codes: List[str],
-        people_preference: int,
-        activity_preference: int,
+        weekly_selected_slots: Dict[str, List[str]],
+        hobby_scores: Dict[str, int],
+        people_preference: int = 3,
         user_id: Optional[str] = None
     ) -> Tuple[bool, str, Optional[UserProfile]]:
-        # 유효성 검증
         if not name.strip():
             return False, "이름을 입력해주세요.", None
         if not department.strip():
             return False, "학과를 입력해주세요.", None
-        if not hobby.strip():
-            return False, "취미를 입력해주세요.", None
+
+        for cat in HOBBY_CATEGORIES:
+            score = hobby_scores.get(cat, 3)
+            if not (1 <= score <= 5):
+                return False, f"'{cat}' 취미 선호도는 1~5점이어야 합니다.", None
+
         if not (1 <= people_preference <= 5):
             return False, "인원 선호도는 1~5점이어야 합니다.", None
-        if not (1 <= activity_preference <= 5):
-            return False, "활동 선호도는 1~5점이어야 합니다.", None
 
         if not user_id:
-            user_id = f"user_{name}_{uuid.uuid4().hex[:6]}"
+            user_id = f"user_{name.strip()}_{uuid.uuid4().hex[:6]}"
 
-        schedule_data = ScheduleService.create_schedule_data(selected_slot_codes)
-        preference_data = PreferenceData(people_preference, activity_preference)
+        weekly_schedule = ScheduleService.create_weekly_schedule_data(weekly_selected_slots)
+        hobby_pref = HobbyPreferenceData(scores=hobby_scores)
+
         user_profile = UserProfile(
             user_id=user_id,
             name=name.strip(),
             department=department.strip(),
-            hobby=hobby.strip(),
-            schedule=schedule_data,
-            preference=preference_data
+            weekly_schedule=weekly_schedule,
+            hobby_preference=hobby_pref,
+            people_preference=people_preference
         )
 
         try:
-            # 시간표 DB 및 프로필 DB 전송
-            self.schedule_db.save_schedule(user_id, schedule_data)
+            self.schedule_db.save_schedule(user_id, weekly_schedule)
             self.user_db.save_user_profile(user_profile)
             return True, "성공적으로 저장되었습니다.", user_profile
         except Exception as e:
-            return False, f"DB 저장 실패: {str(e)}", None
+            return False, f"DB 저장 오류: {str(e)}", None
 
 
 # ==============================================================================
-# 4. PRESENTATION LAYER (Tkinter GUI 화면)
+# 4. PRESENTATION LAYER (Tkinter UI)
 # ==============================================================================
 
 class ProfileAppUI:
@@ -259,13 +265,14 @@ class ProfileAppUI:
         self.root = root
         self.profile_service = profile_service
 
-        self.root.title("사용자 프로필 & 시간표 등록 시스템 (팀 프로젝트용)")
-        self.root.geometry("760x880")
-        self.root.minsize(700, 750)
+        self.root.title("사용자 프로필 & 요일별 시간표 등록 시스템 (팀 프로젝트용)")
+        self.root.geometry("820x920")
+        self.root.minsize(750, 780)
 
-        self.selected_slots: Dict[str, tk.BooleanVar] = {}
-        self.slot_buttons: Dict[str, tk.Button] = {}
+        self.weekly_selected_slots: Dict[str, Dict[str, tk.BooleanVar]] = {}
+        self.weekly_slot_buttons: Dict[str, Dict[str, tk.Button]] = {}
         self.time_slots: List[TimeSlot] = ScheduleService.generate_default_time_slots()
+        self.hobby_pref_vars: Dict[str, tk.IntVar] = {}
 
         self.PRIMARY_COLOR = "#2563EB"
         self.BG_COLOR = "#F8FAFC"
@@ -276,7 +283,6 @@ class ProfileAppUI:
         self.setup_ui()
 
     def setup_ui(self):
-        # 스크롤 캔버스 설정
         canvas = tk.Canvas(self.root, bg=self.BG_COLOR, highlightthickness=0)
         scrollbar = ttk.Scrollbar(self.root, orient="vertical", command=canvas.yview)
         scroll_frame = ttk.Frame(canvas)
@@ -291,92 +297,103 @@ class ProfileAppUI:
         canvas.bind_all("<MouseWheel>", lambda e: canvas.yview_scroll(int(-1*(e.delta/120)), "units"))
 
         # 1. 헤더
-        header = tk.Frame(scroll_frame, bg=self.BG_COLOR, pady=15)
+        header = tk.Frame(scroll_frame, bg=self.BG_COLOR, pady=12)
         header.pack(fill="x", padx=20)
-        tk.Label(header, text="✨ 사용자 프로필 작성 모듈", font=("Malgun Gothic", 16, "bold"), bg=self.BG_COLOR, fg="#0F172A").pack(anchor="w")
-        tk.Label(header, text="팀원들과 연동할 수 있도록 시간표(9~18시)와 선호도 및 인적사항을 입력받습니다.", font=("Malgun Gothic", 9), bg=self.BG_COLOR, fg="#64748B").pack(anchor="w")
+        tk.Label(header, text="✨ 사용자 프로필 & 요일별 시간표 모듈", font=("Malgun Gothic", 16, "bold"), bg=self.BG_COLOR, fg="#0F172A").pack(anchor="w")
+        tk.Label(header, text="요일별 시간표와 7대 취미 선호도를 입력받아 데이터베이스로 전송합니다.", font=("Malgun Gothic", 9), bg=self.BG_COLOR, fg="#64748B").pack(anchor="w")
 
-        # 2. [요구사항 5] 기본 인적사항 (이름, 학과, 취미)
-        sec1 = ttk.LabelFrame(scroll_frame, text=" 1. 사용자 인적사항 ", padding=12)
-        sec1.pack(fill="x", padx=20, pady=6)
-        
+        # 2. 기본 인적사항
+        sec1 = ttk.LabelFrame(scroll_frame, text=" 1. 사용자 기본 인적사항 ", padding=10)
+        sec1.pack(fill="x", padx=20, pady=5)
         g = tk.Frame(sec1)
         g.pack(fill="x")
         tk.Label(g, text="이름:", font=("Malgun Gothic", 9, "bold")).grid(row=0, column=0, sticky="w", pady=4)
-        self.entry_name = ttk.Entry(g, width=20, font=("Malgun Gothic", 9))
-        self.entry_name.grid(row=0, column=1, padx=6, pady=4)
+        self.entry_name = ttk.Entry(g, width=22)
+        self.entry_name.grid(row=0, column=1, padx=8, pady=4)
         self.entry_name.insert(0, "홍길동")
 
-        tk.Label(g, text="학과:", font=("Malgun Gothic", 9, "bold")).grid(row=0, column=2, sticky="w", padx=(15, 0), pady=4)
-        self.entry_dept = ttk.Entry(g, width=25, font=("Malgun Gothic", 9))
-        self.entry_dept.grid(row=0, column=3, padx=6, pady=4)
+        tk.Label(g, text="학과:", font=("Malgun Gothic", 9, "bold")).grid(row=0, column=2, sticky="w", padx=(20, 0), pady=4)
+        self.entry_dept = ttk.Entry(g, width=26)
+        self.entry_dept.grid(row=0, column=3, padx=8, pady=4)
         self.entry_dept.insert(0, "컴퓨터공학과")
 
-        tk.Label(g, text="취미:", font=("Malgun Gothic", 9, "bold")).grid(row=1, column=0, sticky="w", pady=4)
-        self.entry_hobby = ttk.Entry(g, width=58, font=("Malgun Gothic", 9))
-        self.entry_hobby.grid(row=1, column=1, columnspan=3, padx=6, pady=4, sticky="w")
-        self.entry_hobby.insert(0, "코딩, 맛집 탐방, 영화 감상")
+        # 3. 요일별 시간표 (Notebook 탭)
+        sec2 = ttk.LabelFrame(scroll_frame, text=" 2. 요일별 시간표 설정 (09:00 ~ 18:00, 30분 단위) ", padding=10)
+        sec2.pack(fill="x", padx=20, pady=5)
 
-        # 3. [요구사항 1, 2] 시간표 슬롯 (a1 ~ b9)
-        sec2 = ttk.LabelFrame(scroll_frame, text=" 2. 시간표 선택 (09:00 ~ 18:00, 30분 단위) ", padding=12)
-        sec2.pack(fill="x", padx=20, pady=6)
+        self.notebook = ttk.Notebook(sec2)
+        self.notebook.pack(fill="x", expand=True)
 
-        table = tk.Frame(sec2)
-        table.pack(fill="x")
+        for day in DAYS_OF_WEEK:
+            tab = tk.Frame(self.notebook, bg=self.BG_COLOR, padx=8, pady=8)
+            self.notebook.add(tab, text=f" {day}요일 ")
 
-        for idx, slot in enumerate(self.time_slots):
-            r, c = divmod(idx, 6)
-            var = tk.BooleanVar(value=False)
-            self.selected_slots[slot.code] = var
+            self.weekly_selected_slots[day] = {}
+            self.weekly_slot_buttons[day] = {}
 
-            btn = tk.Button(
-                table,
-                text=f"{slot.code}\n{slot.start_time}~{slot.end_time}",
-                bg=self.SLOT_DEFAULT_BG,
-                fg="#334155",
-                font=("Malgun Gothic", 8, "bold"),
-                width=12,
-                height=2,
-                relief="groove",
-                cursor="hand2",
-                command=lambda s=slot: self.toggle_slot(s)
-            )
-            btn.grid(row=r, column=c, padx=3, pady=3, sticky="nsew")
-            self.slot_buttons[slot.code] = btn
+            grid = tk.Frame(tab, bg=self.BG_COLOR)
+            grid.pack(fill="x")
 
-        # 실시간 선택 시간 UI 표시
+            for idx, slot in enumerate(self.time_slots):
+                r, c = divmod(idx, 6)
+                var = tk.BooleanVar(value=False)
+                self.weekly_selected_slots[day][slot.code] = var
+
+                btn = tk.Button(
+                    grid,
+                    text=f"{slot.code}\n{slot.start_time}~{slot.end_time}",
+                    bg=self.SLOT_DEFAULT_BG,
+                    fg="#334155",
+                    font=("Malgun Gothic", 8, "bold"),
+                    width=12,
+                    height=2,
+                    relief="groove",
+                    cursor="hand2",
+                    command=lambda d=day, s=slot: self.toggle_day_slot(d, s)
+                )
+                btn.grid(row=r, column=c, padx=3, pady=3, sticky="nsew")
+                self.weekly_slot_buttons[day][slot.code] = btn
+
+        # 요일별 요약 표시
         disp_box = tk.Frame(sec2, bg="#F1F5F9", relief="solid", bd=1, padx=8, pady=6)
-        disp_box.pack(fill="x", pady=(10, 0))
-        tk.Label(disp_box, text="선택한 시간표:", font=("Malgun Gothic", 9, "bold"), bg="#F1F5F9").pack(anchor="w")
-        self.lbl_selected_times = tk.Label(disp_box, text="선택된 슬롯 없음", font=("Malgun Gothic", 9), bg="#F1F5F9", fg=self.PRIMARY_COLOR, wraplength=640, justify="left")
-        self.lbl_selected_times.pack(anchor="w")
+        disp_box.pack(fill="x", pady=(8, 0))
+        tk.Label(disp_box, text="📌 전체 요일 선택 요약:", font=("Malgun Gothic", 9, "bold"), bg="#F1F5F9").pack(anchor="w")
+        self.lbl_weekly_summary = tk.Label(disp_box, text="아직 선택된 시간표가 없습니다.", font=("Malgun Gothic", 8), bg="#F1F5F9", fg=self.PRIMARY_COLOR, justify="left")
+        self.lbl_weekly_summary.pack(anchor="w")
 
-        # 4. [요구사항 3, 4] 인원/활동 선호도 (1~5점)
-        sec3 = ttk.LabelFrame(scroll_frame, text=" 3. 선호도 설정 (1점 ~ 5점) ", padding=12)
-        sec3.pack(fill="x", padx=20, pady=6)
+        # 4. 취미 7개 카테고리 선호도
+        sec3 = ttk.LabelFrame(scroll_frame, text=" 3. 취미 카테고리별 선호도 설정 (1점 ~ 5점) ", padding=10)
+        sec3.pack(fill="x", padx=20, pady=5)
 
-        # 인원 선호도
-        tk.Label(sec3, text="• 인원 선호도 (1: 혼자/소수  ~  5: 다수)", font=("Malgun Gothic", 9, "bold")).pack(anchor="w")
+        h_grid = tk.Frame(sec3)
+        h_grid.pack(fill="x")
+
+        for r_idx, cat in enumerate(HOBBY_CATEGORIES):
+            var = tk.IntVar(value=3)
+            self.hobby_pref_vars[cat] = var
+            icon = HOBBY_ICONS.get(cat, "")
+
+            tk.Label(h_grid, text=f"{icon} {cat}:", font=("Malgun Gothic", 9, "bold"), width=10, anchor="w").grid(row=r_idx, column=0, sticky="w", pady=3)
+            rf = tk.Frame(h_grid)
+            rf.grid(row=r_idx, column=1, sticky="w", padx=10, pady=3)
+            for score in range(1, 6):
+                ttk.Radiobutton(rf, text=f"{score}점", value=score, variable=var).pack(side="left", padx=6)
+
+        # 5. 인원 선호도
+        sec4 = ttk.LabelFrame(scroll_frame, text=" 4. 함께할 인원 선호도 설정 ", padding=10)
+        sec4.pack(fill="x", padx=20, pady=5)
         self.people_pref_var = tk.IntVar(value=3)
-        pf = tk.Frame(sec3)
-        pf.pack(anchor="w", padx=10, pady=(2, 8))
+        pf = tk.Frame(sec4)
+        pf.pack(anchor="w", padx=8, pady=2)
         for score in range(1, 6):
             ttk.Radiobutton(pf, text=f"{score}점", value=score, variable=self.people_pref_var).pack(side="left", padx=8)
 
-        # 활동 선호도
-        tk.Label(sec3, text="• 활동 선호도 (1: 정적인 휴식/공부  ~  5: 활발한 모임/운동)", font=("Malgun Gothic", 9, "bold")).pack(anchor="w")
-        self.act_pref_var = tk.IntVar(value=3)
-        af = tk.Frame(sec3)
-        af.pack(anchor="w", padx=10, pady=2)
-        for score in range(1, 6):
-            ttk.Radiobutton(af, text=f"{score}점", value=score, variable=self.act_pref_var).pack(side="left", padx=8)
-
-        # 5. 저장 버튼
-        btn_box = tk.Frame(scroll_frame, pady=10)
+        # 6. 저장 버튼
+        btn_box = tk.Frame(scroll_frame, pady=8)
         btn_box.pack(fill="x", padx=20)
         btn_submit = tk.Button(
             btn_box,
-            text="💾 프로필 등록 및 시간표 DB 전송",
+            text="💾 프로필 및 요일별 시간표 DB 전송",
             bg=self.PRIMARY_COLOR,
             fg="white",
             font=("Malgun Gothic", 11, "bold"),
@@ -387,78 +404,97 @@ class ProfileAppUI:
         )
         btn_submit.pack(fill="x")
 
-        # 6. [요구사항 5] 반환된 프로필 카드 표시 영역
+        # 7. 결과 카드 표시 영역
         self.result_container = tk.Frame(scroll_frame, pady=5)
         self.result_container.pack(fill="x", padx=20, pady=(0, 20))
 
-    def toggle_slot(self, slot: TimeSlot):
-        var = self.selected_slots[slot.code]
+    def toggle_day_slot(self, day: str, slot: TimeSlot):
+        var = self.weekly_selected_slots[day][slot.code]
         new_val = not var.get()
         var.set(new_val)
-        btn = self.slot_buttons[slot.code]
+        btn = self.weekly_slot_buttons[day][slot.code]
         if new_val:
             btn.configure(bg=self.SLOT_SELECTED_BG, fg="white", relief="sunken")
         else:
             btn.configure(bg=self.SLOT_DEFAULT_BG, fg="#334155", relief="groove")
-        self.update_selected_display()
+        self.update_weekly_display()
 
-    def update_selected_display(self):
-        codes = [code for code, var in self.selected_slots.items() if var.get()]
-        if not codes:
-            self.lbl_selected_times.config(text="선택된 슬롯 없음", fg="#64748B")
-            return
+    def update_weekly_display(self):
+        lines = []
         slot_map = {s.code: s for s in self.time_slots}
-        text_list = [f"{c}({slot_map[c].start_time}~{slot_map[c].end_time})" for c in codes if c in slot_map]
-        self.lbl_selected_times.config(text=f"선택 {len(codes)}개: " + " | ".join(text_list), fg=self.PRIMARY_COLOR)
+        for day in DAYS_OF_WEEK:
+            selected_codes = [c for c, v in self.weekly_selected_slots[day].items() if v.get()]
+            if selected_codes:
+                text_slots = ", ".join(f"{c}({slot_map[c].start_time}~{slot_map[c].end_time})" for c in selected_codes if c in slot_map)
+                lines.append(f"• [{day}요일 {len(selected_codes)}개] {text_slots}")
+
+        if not lines:
+            self.lbl_weekly_summary.config(text="아직 선택된 시간표가 없습니다.", fg="#64748B")
+        else:
+            self.lbl_weekly_summary.config(text="\n".join(lines), fg=self.PRIMARY_COLOR)
 
     def on_submit(self):
         name = self.entry_name.get()
         dept = self.entry_dept.get()
-        hobby = self.entry_hobby.get()
-        codes = [code for code, var in self.selected_slots.items() if var.get()]
+        weekly_selected = {day: [c for c, v in self.weekly_selected_slots[day].items() if v.get()] for day in DAYS_OF_WEEK}
+        hobby_scores = {cat: var.get() for cat, var in self.hobby_pref_vars.items()}
         people_pref = self.people_pref_var.get()
-        act_pref = self.act_pref_var.get()
 
         success, msg, profile = self.profile_service.register_profile(
             name=name,
             department=dept,
-            hobby=hobby,
-            selected_slot_codes=codes,
-            people_preference=people_pref,
-            activity_preference=act_pref
+            weekly_selected_slots=weekly_selected,
+            hobby_scores=hobby_scores,
+            people_preference=people_pref
         )
 
         if not success:
-            messagebox.showwarning("알림", msg)
+            messagebox.showwarning("입력 확인", msg)
             return
 
-        messagebox.showinfo("성공", f"DB 저장 완료!\n유저: {profile.name} ({profile.department})")
+        messagebox.showinfo("성공", f"🎉 {profile.name}님 등록 완료!\n총 {profile.weekly_schedule.total_selected_count}개 슬롯 선택")
         self.render_card(profile)
 
     def render_card(self, profile: UserProfile):
-        """[요구사항 5] 사용자 이름, 학과, 취미, 시간표, 선호도를 카드 UI로 반환"""
         for w in self.result_container.winfo_children():
             w.destroy()
 
         card = tk.Frame(self.result_container, bg="white", relief="solid", bd=1, padx=15, pady=12)
         card.pack(fill="x")
 
-        tk.Label(card, text=f"📋 [프로필 카드 반환] {profile.name} ({profile.department})", font=("Malgun Gothic", 11, "bold"), bg="white", fg=self.PRIMARY_COLOR).pack(anchor="w")
-        tk.Label(card, text=f"🎨 취미: {profile.hobby}", font=("Malgun Gothic", 9), bg="white").pack(anchor="w", pady=(4, 0))
+        tk.Label(card, text=f"📋 [등록된 프로필] {profile.name} ({profile.department})", font=("Malgun Gothic", 11, "bold"), bg="white", fg=self.PRIMARY_COLOR).pack(anchor="w")
 
         # 시간표
         time_box = tk.Frame(card, bg="#F8FAFC", relief="groove", bd=1, padx=8, pady=6)
         time_box.pack(fill="x", pady=6)
-        tk.Label(time_box, text=f"⏰ 선택 시간표: {profile.schedule.selected_summary}", font=("Malgun Gothic", 8), bg="#F8FAFC", fg="#2563EB", wraplength=640, justify="left").pack(anchor="w")
+        tk.Label(time_box, text=f"⏰ 요일별 시간표 (총 {profile.weekly_schedule.total_selected_count}개 선택):", font=("Malgun Gothic", 8, "bold"), bg="#F8FAFC").pack(anchor="w")
+        day_sums = profile.weekly_schedule.get_summary_by_day()
+        active = [(d, t) for d, t in day_sums.items() if t != "선택 없음"]
+        if not active:
+            tk.Label(time_box, text="선택된 시간표 없음", font=("Malgun Gothic", 8), bg="#F8FAFC", fg="#64748B").pack(anchor="w")
+        else:
+            for d, t in active:
+                tk.Label(time_box, text=f"• [{d}요일] {t}", font=("Malgun Gothic", 8), bg="#F8FAFC", fg="#2563EB", wraplength=680, justify="left").pack(anchor="w")
 
-        # 선호도
-        pref_text = f"👥 인원 선호도: {profile.preference.people_preference}/5점  |  🎯 활동 선호도: {profile.preference.activity_preference}/5점"
-        tk.Label(card, text=pref_text, font=("Malgun Gothic", 9, "bold"), bg="white", fg="#059669").pack(anchor="w")
+        # 취미 7개
+        h_box = tk.Frame(card, bg="white", pady=4)
+        h_box.pack(fill="x")
+        tk.Label(h_box, text="🎯 취미 카테고리별 선호도:", font=("Malgun Gothic", 9, "bold"), bg="white").pack(anchor="w")
+        h_grid = tk.Frame(h_box, bg="white")
+        h_grid.pack(fill="x")
+
+        for idx, cat in enumerate(HOBBY_CATEGORIES):
+            r, c = divmod(idx, 2)
+            sc = profile.hobby_preference.get_score(cat)
+            st = ('★' * sc) + ('☆' * (5 - sc))
+            icon = HOBBY_ICONS.get(cat, "")
+            tk.Label(h_grid, text=f"{icon} {cat}: {st} ({sc}/5점)", font=("Malgun Gothic", 8), bg="white", fg="#D97706", width=35, anchor="w").grid(row=r, column=c, sticky="w", padx=6, pady=2)
+
+        # 인원
+        ps = profile.people_preference
+        tk.Label(card, text=f"👥 함께할 인원 선호도: {'★'*ps}{'☆'*(5-ps)} ({ps}/5점)", font=("Malgun Gothic", 9, "bold"), bg="white", fg="#059669").pack(anchor="w", pady=(4, 0))
 
 
-# ==============================================================================
-# 5. ENTRY POINT
-# ==============================================================================
 if __name__ == "__main__":
     schedule_db = JSONScheduleDatabase("schedule_database.json")
     user_db = JSONUserDatabase("user_database.json")

@@ -1,1 +1,121 @@
-{}
+{
+  "user_홍길동_b87631": {
+    "selected_slot_codes": [
+      "a2",
+      "a4",
+      "b4",
+      "a5"
+    ],
+    "selected_summary": "a2(10:00~10:30), a4(12:00~12:30), b4(12:30~13:00), a5(13:00~13:30)",
+    "all_slots": [
+      {
+        "code": "a1",
+        "start_time": "09:00",
+        "end_time": "09:30",
+        "label": "[a1] 09:00 ~ 09:30"
+      },
+      {
+        "code": "b1",
+        "start_time": "09:30",
+        "end_time": "10:00",
+        "label": "[b1] 09:30 ~ 10:00"
+      },
+      {
+        "code": "a2",
+        "start_time": "10:00",
+        "end_time": "10:30",
+        "label": "[a2] 10:00 ~ 10:30"
+      },
+      {
+        "code": "b2",
+        "start_time": "10:30",
+        "end_time": "11:00",
+        "label": "[b2] 10:30 ~ 11:00"
+      },
+      {
+        "code": "a3",
+        "start_time": "11:00",
+        "end_time": "11:30",
+        "label": "[a3] 11:00 ~ 11:30"
+      },
+      {
+        "code": "b3",
+        "start_time": "11:30",
+        "end_time": "12:00",
+        "label": "[b3] 11:30 ~ 12:00"
+      },
+      {
+        "code": "a4",
+        "start_time": "12:00",
+        "end_time": "12:30",
+        "label": "[a4] 12:00 ~ 12:30"
+      },
+      {
+        "code": "b4",
+        "start_time": "12:30",
+        "end_time": "13:00",
+        "label": "[b4] 12:30 ~ 13:00"
+      },
+      {
+        "code": "a5",
+        "start_time": "13:00",
+        "end_time": "13:30",
+        "label": "[a5] 13:00 ~ 13:30"
+      },
+      {
+        "code": "b5",
+        "start_time": "13:30",
+        "end_time": "14:00",
+        "label": "[b5] 13:30 ~ 14:00"
+      },
+      {
+        "code": "a6",
+        "start_time": "14:00",
+        "end_time": "14:30",
+        "label": "[a6] 14:00 ~ 14:30"
+      },
+      {
+        "code": "b6",
+        "start_time": "14:30",
+        "end_time": "15:00",
+        "label": "[b6] 14:30 ~ 15:00"
+      },
+      {
+        "code": "a7",
+        "start_time": "15:00",
+        "end_time": "15:30",
+        "label": "[a7] 15:00 ~ 15:30"
+      },
+      {
+        "code": "b7",
+        "start_time": "15:30",
+        "end_time": "16:00",
+        "label": "[b7] 15:30 ~ 16:00"
+      },
+      {
+        "code": "a8",
+        "start_time": "16:00",
+        "end_time": "16:30",
+        "label": "[a8] 16:00 ~ 16:30"
+      },
+      {
+        "code": "b8",
+        "start_time": "16:30",
+        "end_time": "17:00",
+        "label": "[b8] 16:30 ~ 17:00"
+      },
+      {
+        "code": "a9",
+        "start_time": "17:00",
+        "end_time": "17:30",
+        "label": "[a9] 17:00 ~ 17:30"
+      },
+      {
+        "code": "b9",
+        "start_time": "17:30",
+        "end_time": "18:00",
+        "label": "[b9] 17:30 ~ 18:00"
+      }
+    ]
+  }
+}
